@@ -1,0 +1,8 @@
+.DS_Store
+.idea/
+.vscode/
+.phpunit.result.cache
+coverage/
+build/
+dist/
+tmp/

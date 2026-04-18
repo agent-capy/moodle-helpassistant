@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<XMLDB PATH="ai/placement/helpassistant/db" VERSION="20260415"
+    COMMENT="XMLDB file for aiplacement_helpassistant"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="../../../../lib/xmldb/xmldb.xsd">
+  <TABLES>
+    <TABLE NAME="aiplacement_helpassistant_session" COMMENT="Help assistant chat sessions">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"
+               COMMENT="User who started the session"/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="moduleid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"
+               COMMENT="Activity module id; null when context is course-level"/>
+        <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="0=active, 1=closed (explicit), 2=expired (24h auto)"/>
+        <FIELD NAME="resolved" TYPE="int" LENGTH="1" NOTNULL="false" SEQUENCE="false"
+               COMMENT="1=resolved, 0=unresolved, NULL=not stated"/>
+        <FIELD NAME="turncount" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="Number of user/assistant exchange pairs"/>
+        <FIELD NAME="tokensinput" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="Accumulated input tokens across all turns"/>
+        <FIELD NAME="tokensoutput" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="Accumulated output tokens across all turns"/>
+        <FIELD NAME="summary" TYPE="text" NOTNULL="false" SEQUENCE="false"
+               COMMENT="Short description of the inquiry; populated on session close"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timeclosed" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"
+               COMMENT="Unix timestamp when session was closed or expired"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
+        <INDEX NAME="courseid" UNIQUE="false" FIELDS="courseid"/>
+        <INDEX NAME="status_timemodified" UNIQUE="false" FIELDS="status, timemodified"
+               COMMENT="Used by cleanup task to locate expired active sessions"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="aiplacement_helpassistant_message" COMMENT="Help assistant conversation messages">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="sessionid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="role" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false"
+               COMMENT="user or assistant"/>
+        <FIELD NAME="body" TYPE="text" NOTNULL="false" SEQUENCE="false"
+               COMMENT="Message content; set to NULL when conversation body is deleted"/>
+        <FIELD NAME="bodydeleted" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="1 once body has been intentionally nulled; preserves row for turn counting"/>
+        <FIELD NAME="tokensinput" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="Input tokens charged for this message (assistant rows only)"/>
+        <FIELD NAME="tokensoutput" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"
+               COMMENT="Output tokens charged for this message (assistant rows only)"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="fk_sessionid" TYPE="foreign" FIELDS="sessionid"
+             REFTABLE="aiplacement_helpassistant_session" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="sessionid_timecreated" UNIQUE="false" FIELDS="sessionid, timecreated"
+               COMMENT="Ordered message retrieval per session"/>
+      </INDEXES>
+    </TABLE>
+  </TABLES>
+</XMLDB>

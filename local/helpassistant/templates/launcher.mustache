@@ -1,0 +1,714 @@
+<div id="local-helpassistant-launcher" class="local-helpassistant-launcher">
+    <button
+        type="button"
+        class="btn btn-icon local-helpassistant-launcher__button"
+        aria-label="{{label}}"
+        title="{{label}}"
+        data-action="local-helpassistant-launch"
+    >
+        {{{iconhtml}}}
+    </button>
+</div>
+
+<section id="local-helpassistant-panel" class="local-helpassistant-panel" aria-hidden="true">
+    <header class="local-helpassistant-panel__header">
+        <h3 class="local-helpassistant-panel__title">{{paneltitle}}</h3>
+        <button type="button" class="btn btn-icon" data-action="local-helpassistant-close" aria-label="{{closepanel}}" title="{{closepanel}}">&times;</button>
+    </header>
+
+    <div class="local-helpassistant-panel__status" data-region="status"></div>
+    <div class="local-helpassistant-panel__history" data-region="history">
+        <div class="local-helpassistant-panel__empty" data-region="empty">{{emptylabel}}</div>
+    </div>
+
+    <footer class="local-helpassistant-panel__footer">
+        <textarea class="form-control local-helpassistant-panel__input" data-region="input" rows="3" placeholder="{{placeholder}}"></textarea>
+        <div class="local-helpassistant-panel__resolve" data-region="resolve" hidden>
+            <div class="local-helpassistant-panel__resolve-label">{{resolverequestlabel}}</div>
+            <div class="local-helpassistant-panel__resolve-actions">
+                <button type="button" class="btn btn-success btn-sm" data-action="local-helpassistant-resolve-yes">👍 {{resolveyeslabel}}</button>
+                <button type="button" class="btn btn-danger btn-sm" data-action="local-helpassistant-resolve-no">👎 {{resolvenolabel}}</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-action="local-helpassistant-resolve-cancel">{{resolvecancellabel}}</button>
+            </div>
+        </div>
+        <div class="local-helpassistant-panel__actions">
+            <button type="button" class="btn btn-primary" data-action="local-helpassistant-send">{{sendlabel}}</button>
+            <button type="button" class="btn btn-secondary" data-action="local-helpassistant-end">{{endlabel}}</button>
+        </div>
+    </footer>
+</section>
+
+<script>
+(function() {
+    var cfg = {{{configjson}}};
+    var sessionId = 0;
+    var sending = false;
+    var storageKey = 'local_helpassistant_session_' + String(cfg.courseid || 0);
+
+    var readStoredSessionId = function() {
+        try {
+            var raw = window.localStorage.getItem(storageKey);
+            var parsed = Number(raw || 0);
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        } catch (e) {
+            return 0;
+        }
+    };
+
+    var storeSessionId = function(id) {
+        try {
+            if (id > 0) {
+                window.localStorage.setItem(storageKey, String(id));
+            } else {
+                window.localStorage.removeItem(storageKey);
+            }
+        } catch (e) {
+            // Ignore storage errors silently.
+        }
+    };
+
+    var addMessage = function(historyEl, role, text) {
+        var item = document.createElement('div');
+        item.className = 'local-helpassistant-msg local-helpassistant-msg--' + role;
+
+        var roleEl = document.createElement('div');
+        roleEl.className = 'local-helpassistant-msg__role';
+        roleEl.textContent = role === 'assistant' ? 'Assistant' : (role === 'system' ? 'System' : 'You');
+
+        var bodyEl = document.createElement('div');
+        bodyEl.className = 'local-helpassistant-msg__body';
+        bodyEl.textContent = text;
+
+        item.appendChild(roleEl);
+        item.appendChild(bodyEl);
+        historyEl.appendChild(item);
+        historyEl.scrollTop = historyEl.scrollHeight;
+    };
+
+    var setStatus = function(panelEl, text, isError) {
+        var statusEl = panelEl.querySelector('[data-region="status"]');
+        if (!statusEl) {
+            return;
+        }
+        statusEl.textContent = text || '';
+        statusEl.classList.toggle('is-error', !!isError);
+        statusEl.classList.toggle('is-debug', !!cfg.debugmode);
+    };
+
+    var buildErrorStatus = function(res) {
+        var base = (res && res.error_message) ? res.error_message : 'Request failed.';
+
+        if (res && res.error_type === 'policy_required') {
+            return base + ' (AI policy acceptance is required before sending messages.)';
+        }
+
+        if (!cfg.debugmode) {
+            return base;
+        }
+
+        var prefix = (res && res.error_type) ? ('[' + res.error_type + '] ') : '';
+        var suffix = '';
+
+        if (res && res.debug_diagnostics) {
+            try {
+                var diag = JSON.parse(res.debug_diagnostics);
+                var bits = [];
+                if (diag.reason) {
+                    bits.push('reason=' + diag.reason);
+                }
+                if (Array.isArray(diag.availableactions)) {
+                    bits.push('available=' + diag.availableactions.length);
+                }
+                if (Array.isArray(diag.enabledactions)) {
+                    bits.push('enabled=' + diag.enabledactions.length);
+                }
+                if (bits.length) {
+                    suffix = ' (' + bits.join(', ') + ')';
+                }
+            } catch (e) {
+                // Ignore malformed diagnostics.
+            }
+        }
+
+        return prefix + base + suffix;
+    };
+
+    var placeLauncher = function() {
+        var root = document.getElementById('local-helpassistant-launcher');
+        var panel = document.getElementById('local-helpassistant-panel');
+        if (!root) {
+            return;
+        }
+
+        // Always move the panel to document.body so it overlays the page.
+        if (panel) {
+            document.body.appendChild(panel);
+        }
+
+        // 1st priority: insert BEFORE the notification bell so the button sits
+        //               in the standard icon row on the right of the header.
+        //               Moodle 5.0 Boost uses #nav-notification-popover-container;
+        //               fall back to the messages popover if that is not present.
+        var notifAnchors = [
+            '#nav-notification-popover-container',
+            '#nav-message-popover-container'
+        ];
+        for (var i = 0; i < notifAnchors.length; i++) {
+            var anchor = document.querySelector(notifAnchors[i]);
+            if (anchor && anchor.parentNode) {
+                root.classList.add('local-helpassistant-launcher--in-menu');
+                anchor.parentNode.insertBefore(root, anchor);
+                return;
+            }
+        }
+
+        // 2nd priority: append to the user-navigation container.
+        var menuTargets = [
+            '#usernavigation .nav',
+            '#usernavigation',
+            '.usermenu-container',
+            '.secondary-navigation .nav',
+            '.primary-navigation .nav',
+            '.primary-navigation',
+            '.navbar-nav'
+        ];
+        for (var j = 0; j < menuTargets.length; j++) {
+            var target = document.querySelector(menuTargets[j]);
+            if (target) {
+                root.classList.add('local-helpassistant-launcher--in-menu');
+                target.appendChild(root);
+                return;
+            }
+        }
+
+        // In debug mode we intentionally do not show a floating launcher.
+        // Keep debug messages enabled, but avoid extra bottom-right icon noise.
+        if (cfg.debugmode) {
+            root.style.display = 'none';
+            return;
+        }
+
+        // Fallback: fixed floating button at bottom-right.
+        root.classList.add('local-helpassistant-launcher--floating');
+    };
+
+    var bootChat = function() {
+        var launcher = document.querySelector('[data-action="local-helpassistant-launch"]');
+        var panel = document.getElementById('local-helpassistant-panel');
+        if (!launcher || !panel) {
+            return;
+        }
+
+        var historyEl = panel.querySelector('[data-region="history"]');
+        var emptyEl = panel.querySelector('[data-region="empty"]');
+        var inputEl = panel.querySelector('[data-region="input"]');
+        var sendBtn = panel.querySelector('[data-action="local-helpassistant-send"]');
+        var endBtn = panel.querySelector('[data-action="local-helpassistant-end"]');
+        var closeBtn = panel.querySelector('[data-action="local-helpassistant-close"]');
+        var resolveEl = panel.querySelector('[data-region="resolve"]');
+        var resolveYesBtn = panel.querySelector('[data-action="local-helpassistant-resolve-yes"]');
+        var resolveNoBtn = panel.querySelector('[data-action="local-helpassistant-resolve-no"]');
+        var resolveCancelBtn = panel.querySelector('[data-action="local-helpassistant-resolve-cancel"]');
+
+        var toggleEmpty = function() {
+            if (!emptyEl || !historyEl) {
+                return;
+            }
+            var hasMessages = historyEl.querySelector('.local-helpassistant-msg');
+            emptyEl.style.display = hasMessages ? 'none' : '';
+        };
+
+        var setResolvePromptVisible = function(visible) {
+            if (!resolveEl) {
+                return;
+            }
+            resolveEl.hidden = !visible;
+        };
+
+        var clearRenderedHistory = function() {
+            if (!historyEl) {
+                return;
+            }
+            var existing = historyEl.querySelectorAll('.local-helpassistant-msg');
+            existing.forEach(function(el) { el.remove(); });
+        };
+
+        var loadHistory = function(Ajax, Notification) {
+            if (!sessionId) {
+                toggleEmpty();
+                return;
+            }
+
+            var req = {
+                methodname: 'aiplacement_helpassistant_get_history',
+                args: {
+                    session_id: sessionId,
+                    courseid: cfg.courseid
+                }
+            };
+
+            Ajax.call([req])[0]
+                .then(function(res) {
+                    var existing = historyEl.querySelectorAll('.local-helpassistant-msg');
+                    existing.forEach(function(el) { el.remove(); });
+                    res.messages.forEach(function(msg) {
+                        addMessage(historyEl, msg.role, msg.body || '');
+                    });
+
+                    // Keep session continuity across page transitions.
+                    storeSessionId(sessionId);
+                    if (res.messages.length === 0) {
+                        setStatus(panel, '{{session_restored_empty}}', false);
+                    }
+
+                    toggleEmpty();
+                })
+                .catch(function(ex) {
+                    // Session no longer valid (closed/expired/not found): clear and guide restart.
+                    sessionId = 0;
+                    storeSessionId(0);
+                    setStatus(panel, '{{session_unavailable_restart}}', false);
+                    toggleEmpty();
+                    Notification.exception(ex);
+                });
+        };
+
+        var inferModuleNameFromUrl = function(url) {
+            try {
+                var parsed = new URL(url, window.location.origin);
+                var match = parsed.pathname.match(/\/mod\/([^\/\?#]+)\//i);
+                return (match && match[1]) ? decodeURIComponent(match[1]) : '';
+            } catch (e) {
+                return '';
+            }
+        };
+
+        var stripSesskeyFromUrl = function(url) {
+            if (!url) {
+                return '';
+            }
+
+            try {
+                var parsed = new URL(url, window.location.origin);
+                parsed.searchParams.delete('sesskey');
+                return parsed.toString();
+            } catch (e) {
+                // Fallback for malformed URLs where URL() parsing fails.
+                return String(url)
+                    .replace(/([?&])sesskey=[^&#]*/ig, '$1')
+                    .replace(/[?&]$/, '')
+                    .replace('?&', '?');
+            }
+        };
+
+        var buildStructuredMainText = function(main, pageContent) {
+            var normaliseText = function(value) {
+                return (value || '').replace(/\s+/g, ' ').trim();
+            };
+
+            var ignored = {
+                script: true,
+                style: true,
+                noscript: true,
+                iframe: true,
+                svg: true,
+                path: true
+            };
+
+            var links = [];
+            var seenlinks = {};
+
+            var serialiseNode = function(node) {
+                if (!node) {
+                    return null;
+                }
+
+                if (node.nodeType === Node.TEXT_NODE) {
+                    var textvalue = normaliseText(node.textContent || '');
+                    if (!textvalue) {
+                        return null;
+                    }
+
+                    return {
+                        type: 'text',
+                        text: textvalue
+                    };
+                }
+
+                if (node.nodeType !== Node.ELEMENT_NODE) {
+                    return null;
+                }
+
+                var tag = (node.tagName || '').toLowerCase();
+                if (!tag || ignored[tag]) {
+                    return null;
+                }
+
+                var item = {
+                    type: 'element',
+                    tag: tag
+                };
+
+                if (/^h[1-6]$/.test(tag)) {
+                    item.level = parseInt(tag.substring(1), 10);
+                }
+
+                if (tag === 'a') {
+                    var href = (node.href || node.getAttribute('href') || '').trim();
+                    var linktext = normaliseText(node.textContent || href) || href;
+                    item.text = linktext;
+                    if (href) {
+                        href = stripSesskeyFromUrl(href);
+                        item.url = href;
+                        var modulename = inferModuleNameFromUrl(href);
+                        if (modulename) {
+                            item.module = modulename;
+                        }
+
+                        if (!seenlinks[href]) {
+                            seenlinks[href] = true;
+                            links.push({
+                                text: linktext,
+                                url: href,
+                                module: modulename || ''
+                            });
+                        }
+                    }
+                }
+
+                var children = [];
+                for (var i = 0; i < node.childNodes.length; i++) {
+                    var rawChild = node.childNodes[i];
+                    if (
+                        rawChild &&
+                        rawChild.nodeType === Node.ELEMENT_NODE &&
+                        rawChild.tagName &&
+                        rawChild.tagName.toLowerCase() === 'span'
+                    ) {
+                        for (var s = 0; s < rawChild.childNodes.length; s++) {
+                            var spanChild = serialiseNode(rawChild.childNodes[s]);
+                            if (spanChild) {
+                                children.push(spanChild);
+                            }
+                        }
+                        continue;
+                    }
+
+                    var child = serialiseNode(rawChild);
+                    if (child) {
+                        children.push(child);
+                    }
+                }
+
+                if (children.length > 0) {
+                    item.children = children;
+                } else {
+                    var text = normaliseText(node.textContent || '');
+                    if (text) {
+                        item.text = text;
+                    }
+                }
+
+                return item;
+            };
+
+            var serialiseRoot = function(root) {
+                var out = [];
+                if (!root) {
+                    return out;
+                }
+                for (var c = 0; c < root.childNodes.length; c++) {
+                    var rawTop = root.childNodes[c];
+                    if (
+                        rawTop &&
+                        rawTop.nodeType === Node.ELEMENT_NODE &&
+                        rawTop.tagName &&
+                        rawTop.tagName.toLowerCase() === 'span'
+                    ) {
+                        for (var t = 0; t < rawTop.childNodes.length; t++) {
+                            var spanTopChild = serialiseNode(rawTop.childNodes[t]);
+                            if (spanTopChild) {
+                                out.push(spanTopChild);
+                            }
+                        }
+                        continue;
+                    }
+
+                    var top = serialiseNode(rawTop);
+                    if (top) {
+                        out.push(top);
+                    }
+                }
+                return out;
+            };
+
+            var structure = serialiseRoot(main);
+            var pageContentStructure = serialiseRoot(pageContent);
+
+            var payload = {
+                menu_content: {
+                    dom_structure: structure
+                },
+                links: links,
+                page_content: {
+                    dom_structure: pageContentStructure
+                }
+            };
+
+            var json = JSON.stringify(payload);
+
+            return json;
+        };
+
+        var detectEditingMode = function() {
+            var body = document.body;
+            if (body) {
+                if (body.classList.contains('editing') || body.classList.contains('path-course-edit')) {
+                    return true;
+                }
+            }
+
+            try {
+                var params = new URLSearchParams(window.location.search || '');
+                var edit = (params.get('edit') || '').toLowerCase();
+                if (edit === 'on' || edit === '1' || edit === 'true' || edit === 'yes') {
+                    return true;
+                }
+            } catch (e) {
+                // Ignore parse errors and fall through.
+            }
+
+            return false;
+        };
+
+        var detectDisplayLanguage = function() {
+            var htmllang = document.documentElement ? (document.documentElement.lang || '') : '';
+            if (htmllang) {
+                return htmllang;
+            }
+            if (navigator && navigator.language) {
+                return navigator.language;
+            }
+            return '';
+        };
+
+        var renderPageTextDebug = function(maintext) {
+            if (!cfg.isdeveloperdebug) {
+                return;
+            }
+
+            var box = document.getElementById('local-helpassistant-debug-pagetext');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'local-helpassistant-debug-pagetext';
+                box.style.position = 'fixed';
+                box.style.left = '12px';
+                box.style.bottom = '12px';
+                box.style.zIndex = '99998';
+                box.style.width = 'min(720px, calc(100vw - 24px))';
+                box.style.maxHeight = '45vh';
+                box.style.overflow = 'auto';
+                box.style.background = 'rgba(0,0,0,0.88)';
+                box.style.color = '#d9fdd3';
+                box.style.padding = '10px 12px';
+                box.style.font = '12px/1.45 monospace';
+                box.style.border = '1px solid rgba(100,255,120,.35)';
+                box.style.borderRadius = '8px';
+                box.style.whiteSpace = 'pre-wrap';
+                document.body.appendChild(box);
+            }
+
+            box.textContent = '[PAGE TEXT payload]\n' + maintext;
+        };
+
+        var collectContextData = function() {
+            var main = document.querySelector('main') || document.getElementById('page');
+            var pageContent = document.getElementById('page-content');
+            var maintext = buildStructuredMainText(main, pageContent);
+
+            renderPageTextDebug(maintext);
+
+            return {
+                pageurl: cfg.pageurl,
+                pagetype: cfg.pagetype,
+                pagetitle: cfg.pagetitle,
+                isediting: detectEditingMode(),
+                displaylanguage: detectDisplayLanguage(),
+                maintext: maintext
+            };
+        };
+
+        var sendMessage = function(Ajax, Notification) {
+            if (sending) {
+                return;
+            }
+
+            var text = (inputEl.value || '').trim();
+            if (!text) {
+                return;
+            }
+
+            sending = true;
+            setResolvePromptVisible(false);
+            setStatus(panel, '{{waitinglabel}}', false);
+            sendBtn.disabled = true;
+
+            addMessage(historyEl, 'user', text);
+            toggleEmpty();
+            inputEl.value = '';
+
+            var req = {
+                methodname: 'aiplacement_helpassistant_send_message',
+                args: {
+                    session_id: sessionId,
+                    courseid: cfg.courseid,
+                    moduleid: cfg.moduleid,
+                    message: text,
+                    context_data: collectContextData()
+                }
+            };
+
+            var finishSend = function() {
+                sending = false;
+                sendBtn.disabled = false;
+            };
+
+            Ajax.call([req])[0]
+                .then(function(res) {
+                    sessionId = res.session_id || sessionId;
+                    storeSessionId(sessionId);
+                    if (res.success) {
+                        addMessage(historyEl, 'assistant', res.reply || '');
+                        setStatus(panel, '', false);
+                    } else {
+                        setStatus(panel, buildErrorStatus(res), true);
+                    }
+                    toggleEmpty();
+                    finishSend();
+                })
+                .catch(function(ex) {
+                    setStatus(panel, ex.message || 'Request failed.', true);
+                    Notification.exception(ex);
+                    finishSend();
+                });
+        };
+
+        var endSession = function(Ajax, Notification, resolvedFlag) {
+            if (!sessionId) {
+                return;
+            }
+
+            setResolvePromptVisible(false);
+            endBtn.disabled = true;
+
+            var req = {
+                methodname: 'aiplacement_helpassistant_end_session',
+                args: {
+                    session_id: sessionId,
+                    courseid: cfg.courseid,
+                    resolved: resolvedFlag,
+                    summary: ''
+                }
+            };
+
+            Ajax.call([req])[0]
+                .then(function() {
+                    sessionId = 0;
+                    storeSessionId(0);
+                    clearRenderedHistory();
+                    addMessage(historyEl, 'system', '{{sessionended}}');
+                    toggleEmpty();
+                    endBtn.disabled = false;
+                })
+                .catch(function(ex) {
+                    setStatus(panel, ex.message || 'Failed to close session.', true);
+                    Notification.exception(ex);
+                    endBtn.disabled = false;
+                });
+        };
+
+        var openPanel = function() {
+            setResolvePromptVisible(false);
+            panel.classList.add('is-open');
+            panel.setAttribute('aria-hidden', 'false');
+            inputEl.focus();
+        };
+
+        var closePanel = function() {
+            setResolvePromptVisible(false);
+            panel.classList.remove('is-open');
+            panel.setAttribute('aria-hidden', 'true');
+        };
+
+        require(['core/ajax', 'core/notification'], function(Ajax, Notification) {
+            sessionId = readStoredSessionId();
+
+            launcher.addEventListener('click', function(e) {
+                e.preventDefault();
+                if (panel.classList.contains('is-open')) {
+                    closePanel();
+                } else {
+                    openPanel();
+                    loadHistory(Ajax, Notification);
+                }
+            });
+
+            closeBtn.addEventListener('click', function(e) {
+                e.preventDefault();
+                closePanel();
+            });
+
+            sendBtn.addEventListener('click', function(e) {
+                e.preventDefault();
+                sendMessage(Ajax, Notification);
+            });
+
+            endBtn.addEventListener('click', function(e) {
+                e.preventDefault();
+                if (!sessionId || sending) {
+                    return;
+                }
+                setResolvePromptVisible(true);
+            });
+
+            if (resolveYesBtn) {
+                resolveYesBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    endSession(Ajax, Notification, 1);
+                });
+            }
+
+            if (resolveNoBtn) {
+                resolveNoBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    endSession(Ajax, Notification, 0);
+                });
+            }
+
+            if (resolveCancelBtn) {
+                resolveCancelBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    setResolvePromptVisible(false);
+                });
+            }
+
+            inputEl.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage(Ajax, Notification);
+                }
+            });
+        });
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function() {
+            placeLauncher();
+            bootChat();
+        });
+    } else {
+        placeLauncher();
+        bootChat();
+    }
+})();
+</script>
